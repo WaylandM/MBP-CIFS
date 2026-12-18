@@ -15,6 +15,13 @@ robocopy. When it has finished, it signs out of the share again.
 | [User guide](docs/user-guide.md) | Instrument users: how to copy your data to RFS or the lab NAS |
 | [IT guide](docs/it-guide.md) | IT and facility staff: installing, configuring and supporting the tools |
 
+### Other RFS guides
+
+| Guide | What it covers |
+| --- | --- |
+| [Map the RFS share as a Windows network drive](docs/map-rfs-network-drive.md) | Adding the share to File Explorer as a drive letter |
+| [Copy to a network share without mapping it](docs/copy-to-network-share.md) | Copying to the share from the command line with `net use` and `robocopy` |
+
 ## Scripts
 
 | Script | Purpose |
@@ -42,7 +49,9 @@ robocopy. When it has finished, it signs out of the share again.
 .
 ├── README.md
 ├── docs/
+│   ├── copy-to-network-share.md
 │   ├── it-guide.md
+│   ├── map-rfs-network-drive.md
 │   └── user-guide.md
 └── scripts/
     ├── file_permissions.ps1
