@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     CIFS Copy Tool - Copy files to a CIFS/SMB share without mounting as a network drive.
@@ -114,30 +114,32 @@ function Invoke-Robocopy {
     $psi.CreateNoWindow         = $true
 
     $proc = [System.Diagnostics.Process]::Start($psi)
+    $summaryFound = $false
 
     while (-not $proc.StandardOutput.EndOfStream) {
         $line = $proc.StandardOutput.ReadLine()
         if ([string]::IsNullOrWhiteSpace($line)) { continue }
 
-        if ($line -match '^\s+(New File|Newer|Older)\s+[\d,\.]+\s+(.+)$') {
+        # Robocopy's end-of-job summary row:
+        #   Files :  Total  Copied  Skipped  Mismatch  FAILED  Extras
+        # Skipped and failed totals are taken from here, because robocopy does
+        # not list skipped files individually, and prints an ERROR line for
+        # every retry of a failing file.
+        if ($line -match '^\s*Files\s*:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)') {
+            $summaryFound     = $true
+            $SkipCount.Value += [int]$Matches[3]
+            $FailCount.Value += [int]$Matches[5]
+        }
+        elseif ($line -match '^\s+(New File|Newer|Older|Changed)\s+[\d,\.]+\s+(.+)$') {
             $filename = $Matches[2].Trim()
             $SuccessCount.Value++
             $ProgressBar.Value = [Math]::Min($SuccessCount.Value + $SkipCount.Value, $TotalFiles)
             $StatusLabel.Text  = "Copying: $filename"
-            Write-Log "  `u{2714}  $filename"
-            [System.Windows.Forms.Application]::DoEvents()
-        }
-        elseif ($line -match '^\s+(same|EXTRA)\s+[\d,\.]+\s+(.+)$' -or
-                $line -match '^\s+Skipping\s+(.+)$') {
-            $filename = if ($Matches[2]) { $Matches[2].Trim() } else { $Matches[1].Trim() }
-            $SkipCount.Value++
-            $ProgressBar.Value = [Math]::Min($SuccessCount.Value + $SkipCount.Value, $TotalFiles)
-            Write-Log "  `u{23ED}  skipped: $filename" ([System.Drawing.Color]::FromArgb(150,150,100))
+            Write-Log "  $([char]0x2714)  $filename"
             [System.Windows.Forms.Application]::DoEvents()
         }
         elseif ($line -match 'ERROR') {
-            $FailCount.Value++
-            Write-Log "  `u{2718}  $($line.Trim())" ([System.Drawing.Color]::FromArgb(255,120,120))
+            Write-Log "  $([char]0x2718)  $($line.Trim())" ([System.Drawing.Color]::FromArgb(255,120,120))
             [System.Windows.Forms.Application]::DoEvents()
         }
     }
@@ -145,8 +147,11 @@ function Invoke-Robocopy {
     $proc.WaitForExit()
     $roboExit = $proc.ExitCode
     if ($roboExit -ge 8) {
+        # If robocopy stopped before printing its summary, still record a failure
+        if (-not $summaryFound) { $FailCount.Value++ }
         Write-Log "  Robocopy exited with code $roboExit (one or more failures)." ([System.Drawing.Color]::FromArgb(255,180,50))
     }
+    $ProgressBar.Value = [Math]::Min($SuccessCount.Value + $SkipCount.Value, $TotalFiles)
 }
 
 function Copy-WithProgress {
@@ -174,7 +179,13 @@ function Copy-WithProgress {
     $skipCount    = [ref]0
     $failCount    = [ref]0
 
-    $overwriteArgs = if (-not $Overwrite) { @('/XO') } else { @() }
+    # Overwrite ON : copy everything, replacing any file on the share that differs
+    #                (identical files are skipped, as there is nothing to change).
+    # Overwrite OFF: never replace a file that already exists on the share, only
+    #                add files that are not there yet.
+    #                /XC = changed, /XN = newer, /XO = older: excluding all three
+    #                leaves only files missing from the destination.
+    $overwriteArgs = if (-not $Overwrite) { @('/XC', '/XN', '/XO') } else { @() }
 
     if ($SourceDir) {
         # ── Directory mode ─────────────────────────────────────────────
@@ -182,7 +193,7 @@ function Copy-WithProgress {
         $totalFiles = @(Get-ChildItem -Path $SourceDir -Recurse -File -ErrorAction SilentlyContinue).Count
         if ($totalFiles -eq 0) {
             Write-Log "No files found in source directory." ([System.Drawing.Color]::FromArgb(255,200,100))
-            return 0, 0
+            return 0, 0, 0
         }
         Write-Log "Found $totalFiles file(s) to copy." ([System.Drawing.Color]::FromArgb(150,200,255))
         $ProgressBar.Maximum = $totalFiles
@@ -226,7 +237,7 @@ function Copy-WithProgress {
         }
     }
 
-    return $successCount.Value, $failCount.Value
+    return $successCount.Value, $failCount.Value, $skipCount.Value
 }
 
 # ─────────────────────────────────────────────────────────────
@@ -424,7 +435,7 @@ $chkShow.Add_CheckedChanged({ $txtPass.UseSystemPasswordChar = -not $chkShow.Che
 $cardCred.Controls.Add($chkShow)
 
 $lblCredNote = New-Object System.Windows.Forms.Label
-$lblCredNote.Text      = "ℹ  Credentials are used for a temporary UNC connection only — never stored to disk."
+$lblCredNote.Text      = "ℹ  Your sign-in is stored only while this window is open, and is removed when you close it."
 $lblCredNote.ForeColor = $clrMuted
 $lblCredNote.Font      = $fontSmall
 $lblCredNote.AutoSize  = $true
@@ -760,7 +771,7 @@ $btnCopy.Add_Click({
         $usingFileMode = $rdoFiles.Checked
         Write-AppLog "Mode: $(if ($usingFileMode) { 'files' } else { 'dir' })" ([System.Drawing.Color]::FromArgb(60,80,100))
         if (-not $usingFileMode) {
-            $successCount, $failCount = Copy-WithProgress `
+            $successCount, $failCount, $skipCount = Copy-WithProgress `
                 -SourceDir   (Get-TBValue $txtSrc) `
                 -Destination $destPath `
                 -Overwrite   $chkOverwrite.Checked `
@@ -768,7 +779,7 @@ $btnCopy.Add_Click({
                 -LogBox      $logBox `
                 -StatusLabel $lblStatus
         } else {
-            $successCount, $failCount = Copy-WithProgress `
+            $successCount, $failCount, $skipCount = Copy-WithProgress `
                 -SourceFiles ($lstFiles.Items | ForEach-Object { $_ }) `
                 -Destination $destPath `
                 -Overwrite   $chkOverwrite.Checked `
@@ -779,12 +790,13 @@ $btnCopy.Add_Click({
 
         # Summary
         Write-AppLog "═══════════════════════════════════════" ([System.Drawing.Color]::FromArgb(56,189,248))
+        $skipNote = if ($skipCount -gt 0) { ", $skipCount skipped (already on the share)" } else { "" }
         if ($failCount -eq 0) {
-            Write-AppLog "✔  Complete — $successCount file(s) copied successfully." ([System.Drawing.Color]::FromArgb(34,197,94))
-            $lblStatus.Text = "Done — $successCount file(s) copied."
+            Write-AppLog "✔  Complete — $successCount file(s) copied$skipNote." ([System.Drawing.Color]::FromArgb(34,197,94))
+            $lblStatus.Text = "Done — $successCount file(s) copied$skipNote."
         } else {
-            Write-AppLog "⚠  Finished with errors — $successCount OK, $failCount failed." ([System.Drawing.Color]::FromArgb(255,180,50))
-            $lblStatus.Text = "Done (with errors) — $successCount OK, $failCount failed."
+            Write-AppLog "⚠  Finished with errors — $successCount copied, $failCount failed$skipNote." ([System.Drawing.Color]::FromArgb(255,180,50))
+            $lblStatus.Text = "Done (with errors) — $successCount copied, $failCount failed$skipNote."
         }
         Write-AppLog "═══════════════════════════════════════" ([System.Drawing.Color]::FromArgb(56,189,248))
     }
@@ -812,5 +824,13 @@ Write-AppLog "NAS Copy Tool ready. Fill in credentials and paths, then press Sta
     ([System.Drawing.Color]::FromArgb(100,116,139))
 
 [System.Windows.Forms.Application]::EnableVisualStyles()
-$form.ShowDialog() | Out-Null
-$form.Dispose()
+# Always clear the stored credential when the window closes, however it is
+# closed (X button, after Test Connection only, or after a copy with
+# "Disconnect share after copy" unticked).
+try {
+    $form.ShowDialog() | Out-Null
+}
+finally {
+    Disconnect-CIFSShare -Server $SHARE_SERVER
+    $form.Dispose()
+}
